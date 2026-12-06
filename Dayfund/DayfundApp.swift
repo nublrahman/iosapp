@@ -125,7 +125,7 @@ struct Dashboard: View {
         .onAppear {
             guard !saved.isEmpty else { return }
             do { ledger = try JSONDecoder().decode(Ledger.self, from: saved) }
-            catch { locked = true; error = "Your saved ledger could not be opened. Your data is preserved." }
+            catch { locked = true; self.error = "Your saved ledger could not be opened. Your data is preserved." }
         }
         .disabled(locked)
         .sheet(item: $editor) { kind in
@@ -150,7 +150,7 @@ struct Dashboard: View {
 
     private func save(_ next: Ledger) {
         do { saved = try JSONEncoder().encode(next); ledger = next }
-        catch { error = "Your changes could not be saved. Please try again." }
+        catch { self.error = "Your changes could not be saved. Please try again." }
     }
 
     private func allowance(now: Date) -> some View {
