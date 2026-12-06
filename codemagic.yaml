@@ -1,0 +1,27 @@
+workflows:
+  dayfund-iphone:
+    name: Dayfund for iPhone
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Compile the native device app
+        script: |
+          set -eu
+          xcodebuild -project Dayfund.xcodeproj -target Dayfund \
+            -configuration Release -sdk iphoneos \
+            CONFIGURATION_BUILD_DIR="$CM_BUILD_DIR/build/device" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Package for signing on Windows
+        script: |
+          set -eu
+          cd "$CM_BUILD_DIR/build"
+          test -x device/Dayfund.app/Dayfund
+          xcrun lipo -verify_arch arm64 device/Dayfund.app/Dayfund
+          mkdir -p Payload
+          ditto device/Dayfund.app Payload/Dayfund.app
+          /usr/bin/zip -qry Dayfund.ipa Payload
+          unzip -tq Dayfund.ipa
+    artifacts:
+      - build/Dayfund.ipa

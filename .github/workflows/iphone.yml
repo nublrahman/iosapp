@@ -1,0 +1,36 @@
+name: Build Dayfund for iPhone
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Dayfund/**'
+      - 'Dayfund.xcodeproj/**'
+      - '.github/workflows/iphone.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for a physical iPhone
+        run: |
+          xcodebuild -project Dayfund.xcodeproj -target Dayfund \
+            -configuration Release -sdk iphoneos \
+            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO build
+      - name: Package the app for AltStore signing
+        run: |
+          cd "$RUNNER_TEMP"
+          test -x device/Dayfund.app/Dayfund
+          xcrun lipo -verify_arch arm64 device/Dayfund.app/Dayfund
+          mkdir Payload
+          ditto device/Dayfund.app Payload/Dayfund.app
+          zip -qry Dayfund.ipa Payload
+          unzip -tq Dayfund.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dayfund-iPhone
+          path: ${{ runner.temp }}/Dayfund.ipa
+          if-no-files-found: error

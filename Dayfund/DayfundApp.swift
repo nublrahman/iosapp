@@ -1,0 +1,300 @@
+import SwiftUI
+
+@main
+struct DayfundApp: App {
+    var body: some Scene {
+        WindowGroup { Dashboard() }
+    }
+}
+
+struct Plan: Codable {
+    var income: Int
+    var savings: Int
+}
+
+struct Expense: Identifiable, Codable {
+    var id = UUID()
+    var title: String
+    var amount: Int
+    var date: Date
+    var category: String? = nil
+    var kind: String? = nil
+}
+
+struct Ledger: Codable {
+    var plan: Plan?
+    var expenses: [Expense] = []
+}
+
+// Amounts are stored in paise. Round allowances down to whole paise.
+struct Budget {
+    var todaySpent: Int
+    var monthSpent: Int
+    var available: Int
+    var todayLeft: Int
+    var daysLeft: Int
+
+    init(plan: Plan, entries: [Expense], now: Date, calendar: Calendar = .current) {
+        let month = entries.filter { calendar.isDate($0.date, equalTo: now, toGranularity: .month) }
+        let expenses = month.filter { $0.kind == nil }
+        monthSpent = expenses.reduce(0) { $0 + $1.amount }
+        todaySpent = expenses.filter { calendar.isDate($0.date, inSameDayAs: now) }.reduce(0) { $0 + $1.amount }
+        daysLeft = (calendar.range(of: .day, in: .month, for: now)?.count ?? 31) - calendar.component(.day, from: now) + 1
+        available = plan.income - plan.savings - monthSpent
+        todayLeft = max(0, max(0, available + todaySpent) / daysLeft - todaySpent)
+    }
+}
+
+func money(_ paise: Int) -> String {
+    (Double(paise) / 100).formatted(.currency(code: "INR").locale(Locale(identifier: "en_IN")).precision(.fractionLength(paise % 100 == 0 ? 0 : 2)))
+}
+
+func parseMoney(_ text: String) -> Int? {
+    let value = text.trimmingCharacters(in: .whitespaces)
+        .replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
+    guard value.range(of: #"^[0-9]{1,10}(\.[0-9]{1,2})?$"#, options: .regularExpression) != nil else { return nil }
+    let parts = value.split(separator: ".")
+    guard let whole = Int(parts[0]) else { return nil }
+    let fraction = parts.count == 2 ? Int((String(parts[1]) + "0").prefix(2)) ?? 0 : 0
+    return whole * 100 + fraction
+}
+
+private let paper = Color(red: 0.06, green: 0.07, blue: 0.06)
+private let lime = Color(red: 0.82, green: 0.97, blue: 0.49)
+private let categories = ["Food", "Travel", "Shopping", "Bills", "Other"]
+private enum Screen: String, CaseIterable, Identifiable {
+    case overview = "Overview", plan = "Salary split", activity = "Activity", insights = "Insights"
+    var id: Self { self }
+    var symbol: String {
+        switch self {
+        case .overview: return "square.grid.2x2"
+        case .plan: return "arrow.triangle.branch"
+        case .activity: return "list.bullet"
+        case .insights: return "chart.bar"
+        }
+    }
+}
+private extension View {
+    func panel() -> some View {
+        self.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+            .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+private enum Editor: String, Identifiable {
+    case plan, expense
+    var id: Self { self }
+}
+
+struct Dashboard: View {
+    @AppStorage("dayfund.ledger.v1") private var saved = Data()
+    @State private var ledger = Ledger()
+    @State private var editor: Editor?
+    @State private var pendingDelete: Expense?
+    @State private var error: String?
+    @State private var locked = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            TabView {
+                ForEach(Screen.allCases) { screen in
+                    NavigationStack {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 20) {
+                                Text(timeline.date.formatted(.dateTime.weekday(.wide).day().month(.wide)).uppercased())
+                                    .font(.caption.monospaced()).tracking(1.4).foregroundStyle(.secondary)
+                                switch screen {
+                                case .overview:
+                                    allowance(now: timeline.date)
+                                    pulse(now: timeline.date)
+                                case .plan:
+                                    planCard()
+                                case .activity:
+                                    Button("Add expense") { editor = .expense }.buttonStyle(.borderedProminent)
+                                    history()
+                                case .insights:
+                                    pulse(now: timeline.date)
+                                    categoryTotals(now: timeline.date)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                        }.background(paper).navigationTitle(screen.rawValue)
+                    }.tabItem { Label(screen.rawValue, systemImage: screen.symbol) }
+                }
+            }
+        }
+        .tint(lime).preferredColorScheme(.dark)
+        .onAppear {
+            guard !saved.isEmpty else { return }
+            do { ledger = try JSONDecoder().decode(Ledger.self, from: saved) }
+            catch { locked = true; error = "Your saved ledger could not be opened. Your data is preserved." }
+        }
+        .disabled(locked)
+        .sheet(item: $editor) { kind in
+            EntryForm(isPlan: kind == .plan, plan: ledger.plan) { plan, expense in
+                var next = ledger
+                if let plan { next.plan = plan }
+                if let expense { next.expenses.append(expense) }
+                save(next)
+            }
+        }
+        .alert("Dayfund", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") { error = nil }
+        } message: { Text(error ?? "") }
+        .confirmationDialog("Delete this expense?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible, presenting: pendingDelete) { entry in
+            Button("Delete " + entry.title, role: .destructive) {
+                var next = ledger
+                next.expenses.removeAll { $0.id == entry.id }
+                save(next)
+            }
+        }
+    }
+
+    private func save(_ next: Ledger) {
+        do { saved = try JSONEncoder().encode(next); ledger = next }
+        catch { error = "Your changes could not be saved. Please try again." }
+    }
+
+    private func allowance(now: Date) -> some View {
+        let budget = ledger.plan.map { Budget(plan: $0, entries: ledger.expenses, now: now) }
+        return VStack(alignment: .leading, spacing: 14) {
+            Label("DAILY ALLOWANCE", systemImage: "sun.max").font(.caption.monospaced()).tracking(1.3)
+            Text(budget.map { money($0.todayLeft) } ?? "Safe to spend")
+                .font(.system(size: 52, weight: .bold, design: .rounded)).minimumScaleFactor(0.5).lineLimit(1)
+            Text(budget.map { money($0.todaySpent) + " spent today · " + String($0.daysLeft) + " days left" } ?? "Set a savings goal to unlock your daily limit.")
+            Button(budget == nil ? "Set up plan" : "Add expense") { editor = budget == nil ? .plan : .expense }
+                .buttonStyle(.borderedProminent).tint(paper).foregroundStyle(.white)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(24).foregroundStyle(paper).background(lime, in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    private func planCard() -> some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Label("MONTHLY INCOME", systemImage: "wallet.pass").font(.caption.monospaced()).foregroundStyle(lime)
+            Text(ledger.plan.map { money($0.income) } ?? "—").font(.largeTitle.bold())
+            if let plan = ledger.plan {
+                ProgressView(value: Double(plan.savings), total: Double(plan.income))
+                metric("Savings goal", plan.savings)
+                metric("Monthly spending pool", plan.income - plan.savings)
+            }
+            Button(ledger.plan == nil ? "Set up plan" : "Edit plan") { editor = .plan }.buttonStyle(.borderedProminent)
+        }.panel()
+    }
+
+    private func pulse(now: Date) -> some View {
+        let calendar = Calendar.current
+        let days = (-6...0).compactMap { calendar.date(byAdding: .day, value: $0, to: now) }
+        let amounts = days.map { day in ledger.expenses.filter { $0.kind == nil && calendar.isDate($0.date, inSameDayAs: day) }.reduce(0) { $0 + $1.amount } }
+        let peak = max(1, amounts.max() ?? 0)
+        return VStack(alignment: .leading, spacing: 16) {
+            Text("Spending pulse").font(.title2.bold())
+            Text("Last 7 days").font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .bottom) {
+                ForEach(days.indices, id: \.self) { i in
+                    VStack {
+                        ZStack(alignment: .bottom) {
+                            RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.06))
+                            RoundedRectangle(cornerRadius: 5).fill(i == days.count - 1 ? lime : Color.gray)
+                                .frame(height: max(2, 88 * CGFloat(amounts[i]) / CGFloat(peak)))
+                        }.frame(height: 88)
+                        Text(days[i].formatted(.dateTime.weekday(.abbreviated))).font(.caption2)
+                    }.accessibilityElement(children: .ignore).accessibilityLabel(days[i].formatted(.dateTime.weekday(.wide)) + ", " + money(amounts[i]))
+                }
+            }
+        }.panel()
+    }
+
+    private func categoryTotals(now: Date) -> some View {
+        let entries = ledger.expenses.filter { $0.kind == nil && Calendar.current.isDate($0.date, equalTo: now, toGranularity: .month) }
+        let groups = Dictionary(grouping: entries) { $0.category ?? "Other" }
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("By category").font(.title2.bold())
+            Text("This month").font(.caption).foregroundStyle(.secondary)
+            if groups.isEmpty { Text("Log an expense to see where your money goes.").foregroundStyle(.secondary) }
+            ForEach(groups.keys.sorted(), id: \.self) { key in
+                metric(key, (groups[key] ?? []).reduce(0) { $0 + $1.amount })
+            }
+        }.panel()
+    }
+
+    @ViewBuilder private func history() -> some View {
+        Text("Expense history").font(.title2.weight(.semibold))
+        let entries = ledger.expenses.filter { $0.kind == nil }
+        if entries.isEmpty {
+            Text("Add your first expense. Include any spending from earlier this month so today’s limit is accurate.").foregroundStyle(.secondary)
+        } else {
+            LazyVStack(spacing: 12) {
+                ForEach(entries.sorted { $0.date > $1.date }) { expense in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(expense.title).font(.headline)
+                            Text(expense.date, style: .date).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(money(expense.amount)).monospacedDigit()
+                        Button { pendingDelete = expense } label: {
+                            Image(systemName: "trash").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Delete " + expense.title)
+                    }
+                    Divider()
+                }
+            }
+        }
+    }
+
+    private func metric(_ label: String, _ amount: Int) -> some View {
+        HStack { Text(label); Spacer(); Text(money(amount)).fontWeight(.semibold).monospacedDigit() }
+    }
+}
+
+private struct EntryForm: View {
+    let isPlan: Bool
+    let submit: (Plan?, Expense?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var first: String
+    @State private var second: String
+    @State private var title = ""
+    @State private var date = Date()
+    @State private var category = "Other"
+
+    init(isPlan: Bool, plan: Plan?, submit: @escaping (Plan?, Expense?) -> Void) {
+        self.isPlan = isPlan
+        self.submit = submit
+        _first = State(initialValue: isPlan ? plan.map { String(format: "%.2f", Double($0.income) / 100) } ?? "" : "")
+        _second = State(initialValue: plan.map { String(format: "%.2f", Double($0.savings) / 100) } ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if isPlan {
+                    Section("Monthly income (₹)") { TextField("e.g. 10000", text: $first).keyboardType(.decimalPad) }
+                    Section("Monthly savings goal (₹)") { TextField("e.g. 2000", text: $second).keyboardType(.decimalPad) }
+                    Text("This plan repeats each calendar month. Your savings goal is set aside before your daily allowance is calculated.").font(.footnote)
+                    if let income = parseMoney(first), let goal = parseMoney(second), goal > income {
+                        Text("Your savings goal must fit within your income.").foregroundStyle(.red)
+                    }
+                } else {
+                    Section("Expense") { TextField("What was it for?", text: $title) }
+                    Section("Amount (₹)") { TextField("0.00", text: $first).keyboardType(.decimalPad) }
+                    Picker("Category", selection: $category) { ForEach(categories, id: \.self) { Text($0) } }
+                    DatePicker("Date", selection: $date, in: ...Date.now, displayedComponents: .date)
+                }
+            }.navigationTitle(isPlan ? "Monthly plan" : "Add expense")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let amount = parseMoney(first), valid else { return }
+                        if isPlan, let savings = parseMoney(second) { submit(Plan(income: amount, savings: savings), nil) }
+                        else { submit(nil, Expense(title: title.trimmingCharacters(in: .whitespacesAndNewlines), amount: amount, date: date, category: category)) }
+                        dismiss()
+                    }.disabled(!valid)
+                }
+            }
+        }
+    }
+
+    private var valid: Bool {
+        guard let amount = parseMoney(first), amount > 0 else { return false }
+        if isPlan { return parseMoney(second).map { $0 <= amount } ?? false }
+        return !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
