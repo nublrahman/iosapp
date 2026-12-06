@@ -24,7 +24,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           test -x device/Dayfund.app/Dayfund
-          xcrun lipo -verify_arch arm64 device/Dayfund.app/Dayfund
+          xcrun lipo device/Dayfund.app/Dayfund -verify_arch arm64
           mkdir Payload
           ditto device/Dayfund.app Payload/Dayfund.app
           zip -qry Dayfund.ipa Payload
