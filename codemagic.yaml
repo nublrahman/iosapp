@@ -25,3 +25,27 @@ workflows:
           unzip -tq Dayfund.ipa
     artifacts:
       - build/Dayfund.ipa
+  dayfund-testflight:
+    name: Dayfund for TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    integrations:
+      app_store_connect: Dayfund
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: local.dayfund.app
+    scripts:
+      - name: Apply distribution signing
+        script: xcode-project use-profiles
+      - name: Archive and export the signed app
+        script: |
+          set -eu
+          agvtool new-version -all "$PROJECT_BUILD_NUMBER"
+          xcode-project build-ipa --project Dayfund.xcodeproj --scheme Dayfund
+    artifacts:
+      - build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
