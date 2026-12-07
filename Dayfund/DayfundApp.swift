@@ -143,7 +143,7 @@ private extension View {
     }
 }
 private enum Editor: String, Identifiable {
-    case plan, expense
+    case salary, plan, expense
     var id: Self { self }
 }
 
@@ -206,7 +206,7 @@ struct Dashboard: View {
             }
         }
         .sheet(item: $editor) { kind in
-            EntryForm(isPlan: kind == .plan, plan: ledger.plan) { plan, expense in
+            EntryForm(isPlan: kind != .expense, salaryReceived: kind == .salary, plan: ledger.plan) { plan, expense in
                 var next = ledger
                 if let plan { next.plan = plan }
                 if let expense { next.expenses.append(expense) }
@@ -245,7 +245,7 @@ struct Dashboard: View {
                     Text(money(budget.today.spent - budget.todayLimit) + " over today’s limit").font(.headline)
                 }
             } else { Text("Set a savings goal to unlock your daily limit.") }
-            Button(budget == nil ? "Set up plan" : "Add expense") { editor = budget == nil ? .plan : .expense }
+            Button(budget == nil ? "Add salary" : "Add expense") { editor = budget == nil ? .salary : .expense }
                 .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(paper)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(24).foregroundStyle(.white)
             .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 24))
@@ -309,7 +309,8 @@ struct Dashboard: View {
                 let pool = plan.income - plan.savings - ledger.reserved
                 metric(pool < 0 ? "Monthly shortfall" : "Monthly spending pool", abs(pool))
             }
-            Button(ledger.plan == nil ? "Set up plan" : "Edit plan") { editor = .plan }.buttonStyle(.borderedProminent).foregroundStyle(paper)
+            Button("Add salary") { editor = .salary }.buttonStyle(.borderedProminent).foregroundStyle(paper)
+            if ledger.plan != nil { Button("Edit plan") { editor = .plan } }
         }.panel()
     }
 
@@ -453,6 +454,7 @@ private struct BillForm: View {
 
 private struct EntryForm: View {
     let isPlan: Bool
+    let salaryReceived: Bool
     let submit: (Plan?, Expense?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var first: String
@@ -461,7 +463,8 @@ private struct EntryForm: View {
     @State private var date = Date()
     @State private var category = "Other"
 
-    init(isPlan: Bool, plan: Plan?, submit: @escaping (Plan?, Expense?) -> Void) {
+    init(isPlan: Bool, salaryReceived: Bool, plan: Plan?, submit: @escaping (Plan?, Expense?) -> Void) {
+        self.salaryReceived = salaryReceived
         _date = State(initialValue: isPlan ? (plan.flatMap { p in p.startDate.flatMap { budgetCalendar.date(from: $0) } ?? budgetCalendar.dateInterval(of: .month, for: .now)?.start } ?? Date()) : Date())
         self.isPlan = isPlan
         self.submit = submit
@@ -475,8 +478,11 @@ private struct EntryForm: View {
                 if isPlan {
                     Section("Monthly income (₹)") { TextField("e.g. 10000", text: $first).keyboardType(.decimalPad) }
                     Section("Monthly savings goal (₹)") { TextField("e.g. 2000", text: $second).keyboardType(.decimalPad) }
-                    DatePicker("Cycle start date", selection: $date, displayedComponents: .date)
-                    Text("Tracking begins on this date and renews monthly on the same day, or the last day of a shorter month.").font(.footnote)
+                    if salaryReceived {
+                        Text("Saving starts a new salary cycle today. Today’s expenses count toward Day 1.").font(.footnote)
+                    } else {
+                        DatePicker("Cycle start date", selection: $date, displayedComponents: .date)
+                    }
                     if let income = parseMoney(first), let goal = parseMoney(second), goal > income {
                         Text("Your savings goal must fit within your income.").foregroundStyle(.red)
                     }
@@ -486,13 +492,13 @@ private struct EntryForm: View {
                     Picker("Category", selection: $category) { ForEach(categories, id: \.self) { Text($0) } }
                     DatePicker("Date", selection: $date, in: ...Date.now, displayedComponents: .date)
                 }
-            }.navigationTitle(isPlan ? "Monthly plan" : "Add expense")
+            }.navigationTitle(salaryReceived ? "Add salary" : (isPlan ? "Monthly plan" : "Add expense"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         guard let amount = parseMoney(first), valid else { return }
-                        if isPlan, let savings = parseMoney(second) { submit(Plan(income: amount, savings: savings, startDate: budgetCalendar.dateComponents([.year, .month, .day], from: date)), nil) }
+                        if isPlan, let savings = parseMoney(second) { submit(Plan(income: amount, savings: savings, startDate: budgetCalendar.dateComponents([.year, .month, .day], from: salaryReceived ? Date() : date)), nil) }
                         else { submit(nil, Expense(title: title.trimmingCharacters(in: .whitespacesAndNewlines), amount: amount, date: date, category: category)) }
                         dismiss()
                     }.disabled(!valid)
