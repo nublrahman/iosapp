@@ -150,7 +150,7 @@ struct Dashboard: View {
                                     billsCard()
                                 case .activity:
                                     dailyHistory(now: timeline.date)
-                                    Button("Add expense") { editor = .expense }.buttonStyle(.borderedProminent)
+                                    Button("Add expense") { editor = .expense }.buttonStyle(.borderedProminent).foregroundStyle(paper)
                                     history()
                                 case .insights:
                                     pulse(now: timeline.date)
@@ -208,19 +208,20 @@ struct Dashboard: View {
     private func allowance(now: Date) -> some View {
         let budget = ledger.plan.map { budgetFor($0, now: now) }
         return VStack(alignment: .leading, spacing: 14) {
-            Label("LEFT TO SPEND TODAY", systemImage: "sun.max").font(.caption.monospaced()).tracking(1.3)
+            Label("LEFT TO SPEND TODAY", systemImage: "sun.max").font(.subheadline.weight(.semibold)).foregroundStyle(lime)
             Text(budget.map { money($0.todayLeft) } ?? "Safe to spend")
                 .font(.system(size: 52, weight: .bold, design: .rounded)).minimumScaleFactor(0.5).lineLimit(1)
             if let budget {
-                spendingBar(spent: budget.today.spent, limit: budget.todayLimit, color: paper)
+                spendingBar(spent: budget.today.spent, limit: budget.todayLimit, color: lime)
                 Text(money(budget.today.spent) + " spent of " + money(budget.todayLimit) + " daily limit")
                 if budget.today.spent > budget.todayLimit {
                     Text(money(budget.today.spent - budget.todayLimit) + " over today’s limit").font(.headline)
                 }
             } else { Text("Set a savings goal to unlock your daily limit.") }
             Button(budget == nil ? "Set up plan" : "Add expense") { editor = budget == nil ? .plan : .expense }
-                .buttonStyle(.borderedProminent).tint(paper).foregroundStyle(.white)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(24).foregroundStyle(paper).background(lime, in: RoundedRectangle(cornerRadius: 24))
+                .buttonStyle(.borderedProminent).tint(lime).foregroundStyle(paper)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(24).foregroundStyle(.white)
+            .background(Color(red: 0.12, green: 0.15, blue: 0.13), in: RoundedRectangle(cornerRadius: 24))
     }
 
     private func budgetFor(_ plan: Plan, now: Date) -> Budget {
@@ -280,7 +281,7 @@ struct Dashboard: View {
                 let pool = plan.income - plan.savings - ledger.reserved
                 metric(pool < 0 ? "Monthly shortfall" : "Monthly spending pool", abs(pool))
             }
-            Button(ledger.plan == nil ? "Set up plan" : "Edit plan") { editor = .plan }.buttonStyle(.borderedProminent)
+            Button(ledger.plan == nil ? "Set up plan" : "Edit plan") { editor = .plan }.buttonStyle(.borderedProminent).foregroundStyle(paper)
         }.panel()
     }
 
