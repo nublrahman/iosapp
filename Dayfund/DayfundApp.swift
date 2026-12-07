@@ -96,8 +96,8 @@ func parseMoney(_ text: String) -> Int? {
     return whole * 100 + fraction
 }
 
-private let paper = Color(red: 0.06, green: 0.07, blue: 0.06)
-private let lime = Color(red: 0.82, green: 0.97, blue: 0.49)
+private let paper = Color(white: 0.07)
+private let accent = Color.white
 private let categories = ["Food", "Travel", "Shopping", "Bills", "Other"]
 private enum Screen: String, CaseIterable, Identifiable {
     case overview = "Overview", plan = "Salary split", activity = "Activity", insights = "Insights"
@@ -162,7 +162,7 @@ struct Dashboard: View {
                 }
             }
         }
-        .tint(lime).preferredColorScheme(.dark)
+        .tint(accent).preferredColorScheme(.dark)
         .onAppear {
             guard !saved.isEmpty else { return }
             do { ledger = try JSONDecoder().decode(Ledger.self, from: saved) }
@@ -208,20 +208,20 @@ struct Dashboard: View {
     private func allowance(now: Date) -> some View {
         let budget = ledger.plan.map { budgetFor($0, now: now) }
         return VStack(alignment: .leading, spacing: 14) {
-            Label("LEFT TO SPEND TODAY", systemImage: "sun.max").font(.subheadline.weight(.semibold)).foregroundStyle(lime)
+            Label("LEFT TO SPEND TODAY", systemImage: "sun.max").font(.subheadline.weight(.semibold)).foregroundStyle(accent)
             Text(budget.map { money($0.todayLeft) } ?? "Safe to spend")
                 .font(.system(size: 52, weight: .bold, design: .rounded)).minimumScaleFactor(0.5).lineLimit(1)
             if let budget {
-                spendingBar(spent: budget.today.spent, limit: budget.todayLimit, color: lime)
+                spendingBar(spent: budget.today.spent, limit: budget.todayLimit, color: accent)
                 Text(money(budget.today.spent) + " spent of " + money(budget.todayLimit) + " daily limit")
                 if budget.today.spent > budget.todayLimit {
                     Text(money(budget.today.spent - budget.todayLimit) + " over today’s limit").font(.headline)
                 }
             } else { Text("Set a savings goal to unlock your daily limit.") }
             Button(budget == nil ? "Set up plan" : "Add expense") { editor = budget == nil ? .plan : .expense }
-                .buttonStyle(.borderedProminent).tint(lime).foregroundStyle(paper)
+                .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(paper)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(24).foregroundStyle(.white)
-            .background(Color(red: 0.12, green: 0.15, blue: 0.13), in: RoundedRectangle(cornerRadius: 24))
+            .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 24))
     }
 
     private func budgetFor(_ plan: Plan, now: Date) -> Budget {
@@ -262,7 +262,7 @@ struct Dashboard: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(day.date.formatted(.dateTime.day().month(.wide))).font(.headline)
                         Text("Target " + money(day.target) + " · Spent " + money(day.spent))
-                        spendingBar(spent: day.spent, limit: day.target, color: lime)
+                        spendingBar(spent: day.spent, limit: day.target, color: accent)
                         Text(day.difference == 0 ? "On target" : money(abs(day.difference)) + (day.difference < 0 ? " over target" : day.id == budget.today.id ? " under so far" : " saved")).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5)
                 }
@@ -272,7 +272,7 @@ struct Dashboard: View {
 
     private func planCard() -> some View {
         VStack(alignment: .leading, spacing: 15) {
-            Label("MONTHLY INCOME", systemImage: "wallet.pass").font(.caption.monospaced()).foregroundStyle(lime)
+            Label("MONTHLY INCOME", systemImage: "wallet.pass").font(.caption.monospaced()).foregroundStyle(accent)
             Text(ledger.plan.map { money($0.income) } ?? "—").font(.largeTitle.bold())
             if let plan = ledger.plan {
                 ProgressView(value: Double(plan.savings), total: Double(plan.income))
@@ -319,7 +319,7 @@ struct Dashboard: View {
                     VStack {
                         ZStack(alignment: .bottom) {
                             RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.06))
-                            RoundedRectangle(cornerRadius: 5).fill(i == days.count - 1 ? lime : Color.gray)
+                            RoundedRectangle(cornerRadius: 5).fill(i == days.count - 1 ? accent : Color.gray)
                                 .frame(height: max(2, 88 * CGFloat(amounts[i]) / CGFloat(peak)))
                         }.frame(height: 88)
                         Text(days[i].formatted(.dateTime.weekday(.abbreviated))).font(.caption2)
