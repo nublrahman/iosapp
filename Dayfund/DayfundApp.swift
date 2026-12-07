@@ -48,6 +48,8 @@ struct Budget {
     let days: [SpendingDay]
     let daysLeft: Int
     let available: Int
+    let salaryLeft: Int
+    let todayLimit: Int
     let todayLeft: Int
     let closedDifference: Int
     var today: SpendingDay { days[days.count - 1] }
@@ -69,10 +71,13 @@ struct Budget {
             return SpendingDay(id: day, date: calendar.date(byAdding: .day, value: day - 1, to: start)!, target: target, spent: totals[day - 1])
         }
         daysLeft = count - current + 1
-        available = pool - totals.prefix(current).reduce(0, +)
+        let monthSpent = totals.prefix(current).reduce(0, +)
+        salaryLeft = plan.income - monthSpent
+        available = pool - monthSpent
         let spentToday = totals[current - 1]
         let safeToday = max(0, available + spentToday) / daysLeft
-        todayLeft = max(0, min(days[current - 1].target, safeToday) - spentToday)
+        todayLimit = min(days[current - 1].target, safeToday)
+        todayLeft = max(0, todayLimit - spentToday)
         closedDifference = days.dropLast().reduce(0) { $0 + $1.difference }
     }
 }
@@ -206,7 +211,13 @@ struct Dashboard: View {
             Label("LEFT TO SPEND TODAY", systemImage: "sun.max").font(.caption.monospaced()).tracking(1.3)
             Text(budget.map { money($0.todayLeft) } ?? "Safe to spend")
                 .font(.system(size: 52, weight: .bold, design: .rounded)).minimumScaleFactor(0.5).lineLimit(1)
-            Text(budget.map { money($0.today.spent) + " spent today · " + String($0.daysLeft) + " days left" } ?? "Set a savings goal to unlock your daily limit.")
+            if let budget {
+                spendingBar(spent: budget.today.spent, limit: budget.todayLimit, color: paper)
+                Text(money(budget.today.spent) + " spent of " + money(budget.todayLimit) + " daily limit")
+                if budget.today.spent > budget.todayLimit {
+                    Text(money(budget.today.spent - budget.todayLimit) + " over today’s limit").font(.headline)
+                }
+            } else { Text("Set a savings goal to unlock your daily limit.") }
             Button(budget == nil ? "Set up plan" : "Add expense") { editor = budget == nil ? .plan : .expense }
                 .buttonStyle(.borderedProminent).tint(paper).foregroundStyle(.white)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(24).foregroundStyle(paper).background(lime, in: RoundedRectangle(cornerRadius: 24))
@@ -214,6 +225,15 @@ struct Dashboard: View {
 
     private func budgetFor(_ plan: Plan, now: Date) -> Budget {
         Budget(plan: plan, entries: ledger.expenses, reserved: ledger.reserved, now: now)
+    }
+
+    private func spendingBar(spent: Int, limit: Int, color: Color) -> some View {
+        let fraction = limit > 0 ? min(1, Double(spent) / Double(limit)) : (spent > 0 ? 1.0 : 0.0)
+        return ProgressView(value: fraction)
+            .progressViewStyle(.linear)
+            .tint(spent > limit ? .red : color)
+            .accessibilityLabel("Daily spending")
+            .accessibilityValue(money(spent) + " spent of " + money(limit))
     }
 
     @ViewBuilder private func dailySummary(now: Date) -> some View {
@@ -226,7 +246,8 @@ struct Dashboard: View {
                 metric(budget.today.difference < 0 ? "Over target today" : "Under target so far", abs(budget.today.difference))
                 Divider()
                 metric(budget.closedDifference < 0 ? "Over target through yesterday" : "Extra saved through yesterday", abs(budget.closedDifference))
-                metric(budget.available < 0 ? "Monthly shortfall" : "Left for this month", abs(budget.available))
+                metric("Salary after logged expenses", budget.salaryLeft)
+                metric(budget.available < 0 ? "Monthly shortfall" : "Spendable after bills and savings", abs(budget.available))
                 Text("Targets use your current salary minus bills and savings goal. Days with no logged expenses count as zero spending.").font(.footnote).foregroundStyle(.secondary)
             }.panel()
         }
@@ -240,6 +261,7 @@ struct Dashboard: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(day.date.formatted(.dateTime.day().month(.wide))).font(.headline)
                         Text("Target " + money(day.target) + " · Spent " + money(day.spent))
+                        spendingBar(spent: day.spent, limit: day.target, color: lime)
                         Text(day.difference == 0 ? "On target" : money(abs(day.difference)) + (day.difference < 0 ? " over target" : day.id == budget.today.id ? " under so far" : " saved")).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5)
                 }
