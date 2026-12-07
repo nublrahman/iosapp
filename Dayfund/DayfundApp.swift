@@ -29,10 +29,16 @@ struct MonthlyBill: Codable, Identifiable {
 }
 
 struct Ledger: Codable {
+    var dailySavings: [String: Int]?
     var plan: Plan?
     var expenses: [Expense] = []
     var monthlyBills: [MonthlyBill]?
     var reserved: Int { (monthlyBills ?? []).reduce(0) { $0 + $1.amount } }
+}
+
+private func savingsDay(_ date: Date) -> String {
+    let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
+    return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
 }
 
 // Amounts are stored in paise. Round allowances down to whole paise.
@@ -42,15 +48,25 @@ struct Budget {
     var available: Int
     var todayLeft: Int
     var daysLeft: Int
+    var monthSaved: Int
+    var savedToday: Int
+    var savingsLeftToday: Int
 
-    init(plan: Plan, entries: [Expense], reserved: Int, now: Date, calendar: Calendar = .current) {
+    init(plan: Plan, entries: [Expense], reserved: Int, savings: [String: Int], now: Date, calendar: Calendar = Calendar(identifier: .gregorian)) {
         let month = entries.filter { calendar.isDate($0.date, equalTo: now, toGranularity: .month) }
         let expenses = month.filter { $0.kind == nil }
         monthSpent = expenses.reduce(0) { $0 + $1.amount }
         todaySpent = expenses.filter { calendar.isDate($0.date, inSameDayAs: now) }.reduce(0) { $0 + $1.amount }
         daysLeft = (calendar.range(of: .day, in: .month, for: now)?.count ?? 31) - calendar.component(.day, from: now) + 1
-        available = plan.income - plan.savings - reserved - monthSpent
-        todayLeft = max(0, max(0, available + todaySpent) / daysLeft - todaySpent)
+        let day = savingsDay(now)
+        monthSaved = savings.filter { $0.key.hasPrefix(day.prefix(7)) }.values.reduce(0, +)
+        savedToday = savings[day] ?? 0
+        let savedBeforeToday = monthSaved - savedToday
+        let goalRemainingAtStart = max(0, plan.savings - savedBeforeToday)
+        savingsLeftToday = max(0, (goalRemainingAtStart + daysLeft - 1) / daysLeft - savedToday)
+        available = plan.income - max(plan.savings, monthSaved) - reserved - monthSpent
+        let extraToday = max(0, savedToday - goalRemainingAtStart)
+        todayLeft = max(0, (available + todaySpent + extraToday) / daysLeft - todaySpent - extraToday)
     }
 }
 
@@ -100,6 +116,8 @@ struct Dashboard: View {
     @State private var editor: Editor?
     @State private var pendingDelete: Expense?
     @State private var billDraft: MonthlyBill?
+    @State private var savingDay: String?
+    @State private var savingAmount = ""
     @State private var error: String?
     @State private var locked = false
 
@@ -115,6 +133,7 @@ struct Dashboard: View {
                                 switch screen {
                                 case .overview:
                                     allowance(now: timeline.date)
+                                    savingsCard(now: timeline.date)
                                     pulse(now: timeline.date)
                                 case .plan:
                                     planCard()
@@ -139,6 +158,18 @@ struct Dashboard: View {
             catch { locked = true; self.error = "Your saved ledger could not be opened. Your data is preserved." }
         }
         .disabled(locked)
+        .alert("Record daily savings", isPresented: Binding(get: { savingDay != nil }, set: { if !$0 { savingDay = nil } }), presenting: savingDay) { day in
+            TextField("Amount (₹)", text: $savingAmount).keyboardType(.decimalPad)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                guard let amount = parseMoney(savingAmount) else { return }
+                var next = ledger
+                var amounts = next.dailySavings ?? [:]
+                amounts[day] = amount > 0 ? amount : nil
+                next.dailySavings = amounts
+                save(next)
+            }.disabled(parseMoney(savingAmount) == nil)
+        } message: { day in Text("Total you actually set aside on " + day + ". Editing replaces that day’s amount.") }
         .sheet(item: $billDraft) { bill in
             BillForm(bill: bill, existing: (ledger.monthlyBills ?? []).contains { $0.id == bill.id }) { updated in
                 var next = ledger
@@ -176,7 +207,7 @@ struct Dashboard: View {
     }
 
     private func allowance(now: Date) -> some View {
-        let budget = ledger.plan.map { Budget(plan: $0, entries: ledger.expenses, reserved: ledger.reserved, now: now) }
+        let budget = ledger.plan.map { budgetFor($0, now: now) }
         return VStack(alignment: .leading, spacing: 14) {
             Label("DAILY ALLOWANCE", systemImage: "sun.max").font(.caption.monospaced()).tracking(1.3)
             Text(budget.map { money($0.todayLeft) } ?? "Safe to spend")
@@ -187,6 +218,30 @@ struct Dashboard: View {
         }.frame(maxWidth: .infinity, alignment: .leading).padding(24).foregroundStyle(paper).background(lime, in: RoundedRectangle(cornerRadius: 24))
     }
 
+    private func budgetFor(_ plan: Plan, now: Date) -> Budget {
+        Budget(plan: plan, entries: ledger.expenses, reserved: ledger.reserved, savings: ledger.dailySavings ?? [:], now: now)
+    }
+
+    @ViewBuilder private func savingsCard(now: Date) -> some View {
+        if let plan = ledger.plan {
+            let budget = budgetFor(plan, now: now)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Daily savings").font(.title2.bold())
+                metric("Saved today", budget.savedToday)
+                metric("Still to save today", budget.savingsLeftToday)
+                Divider()
+                metric("Saved this month", budget.monthSaved)
+                metric("Monthly goal", plan.savings)
+                if plan.savings > 0 { ProgressView(value: Double(min(plan.savings, budget.monthSaved)), total: Double(plan.savings)) }
+                metric("Total saved", (ledger.dailySavings ?? [:]).values.reduce(0, +))
+                Button(budget.savedToday > 0 ? "Edit today’s savings" : "Record today’s savings") {
+                    savingAmount = budget.savedToday > 0 ? String(format: "%.2f", Double(budget.savedToday) / 100) : ""
+                    savingDay = savingsDay(now)
+                }.buttonStyle(.borderedProminent)
+            }.panel()
+        }
+    }
+
     private func planCard() -> some View {
         VStack(alignment: .leading, spacing: 15) {
             Label("MONTHLY INCOME", systemImage: "wallet.pass").font(.caption.monospaced()).foregroundStyle(lime)
@@ -195,7 +250,7 @@ struct Dashboard: View {
                 ProgressView(value: Double(plan.savings), total: Double(plan.income))
                 metric("Savings goal", plan.savings)
                 metric("Monthly bills", ledger.reserved)
-                let pool = plan.income - plan.savings - ledger.reserved
+                let pool = plan.income - max(plan.savings, budgetFor(plan, now: .now).monthSaved) - ledger.reserved
                 metric(pool < 0 ? "Monthly shortfall" : "Monthly spending pool", abs(pool))
             }
             Button(ledger.plan == nil ? "Set up plan" : "Edit plan") { editor = .plan }.buttonStyle(.borderedProminent)
