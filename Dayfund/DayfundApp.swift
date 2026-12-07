@@ -10,6 +10,22 @@ struct DayfundApp: App {
 struct Plan: Codable {
     var income: Int
     var savings: Int
+    var startDate: DateComponents?
+}
+
+private let budgetCalendar = Calendar(identifier: .gregorian)
+
+private func cycleStart(plan: Plan?, on day: Date) -> Date {
+    let calendar = budgetCalendar
+    let month = calendar.dateInterval(of: .month, for: day)!.start
+    guard let components = plan?.startDate, let first = calendar.date(from: components) else { return month }
+    if day < first { return first }
+    func anchor(in month: Date) -> Date {
+        let count = calendar.range(of: .day, in: .month, for: month)!.count
+        return calendar.date(byAdding: .day, value: min(components.day ?? 1, count) - 1, to: month)!
+    }
+    let candidate = anchor(in: month)
+    return candidate <= day ? candidate : anchor(in: calendar.date(byAdding: .month, value: -1, to: month)!)
 }
 
 struct Expense: Identifiable, Codable {
@@ -52,31 +68,40 @@ struct Budget {
     let todayLimit: Int
     let todayLeft: Int
     let closedDifference: Int
-    var today: SpendingDay { days[days.count - 1] }
+    let start: Date
+    let end: Date
+    var today: SpendingDay { days.last ?? SpendingDay(id: 0, date: start, target: 0, spent: 0) }
 
     init(plan: Plan, entries: [Expense], reserved: Int, now: Date) {
-        let calendar = Calendar(identifier: .gregorian)
-        let start = calendar.dateInterval(of: .month, for: now)!.start
-        let count = calendar.range(of: .day, in: .month, for: now)!.count
-        let current = calendar.component(.day, from: now)
+        let calendar = budgetCalendar
+        let start = cycleStart(plan: plan, on: now)
+        self.start = start
+        let nextMonth = calendar.dateInterval(of: .month, for: start)!.end
+        let nextDay = min(plan.startDate?.day ?? 1, calendar.range(of: .day, in: .month, for: nextMonth)!.count)
+        let next = calendar.date(byAdding: .day, value: nextDay - 1, to: nextMonth)!
+        end = calendar.date(byAdding: .day, value: -1, to: next)!
+        let count = calendar.dateComponents([.day], from: start, to: next).day!
+        let current = max(0, calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: now)).day! + 1)
         var totals = Array(repeating: 0, count: count)
-        for entry in entries where entry.kind == nil && calendar.isDate(entry.date, equalTo: now, toGranularity: .month) {
-            totals[calendar.component(.day, from: entry.date) - 1] += entry.amount
+        for entry in entries where entry.kind == nil && entry.date >= start && entry.date < next {
+            let index = calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: entry.date)).day!
+            totals[index] += entry.amount
         }
         let pool = plan.income - reserved - plan.savings
         // Distribute the remaining paise across the final days of the month.
         let positive = max(0, pool)
-        days = (1...current).map { day in
+        days = (0..<current).map { index in
+            let day = index + 1
             let target = positive / count + (day > count - positive % count ? 1 : 0)
             return SpendingDay(id: day, date: calendar.date(byAdding: .day, value: day - 1, to: start)!, target: target, spent: totals[day - 1])
         }
-        daysLeft = count - current + 1
+        daysLeft = min(count, count - current + 1)
         let monthSpent = totals.prefix(current).reduce(0, +)
         salaryLeft = plan.income - monthSpent
         available = pool - monthSpent
-        let spentToday = totals[current - 1]
+        let spentToday = days.last?.spent ?? 0
         let safeToday = max(0, available + spentToday) / daysLeft
-        todayLimit = min(days[current - 1].target, safeToday)
+        todayLimit = min(days.last?.target ?? 0, safeToday)
         todayLeft = max(0, todayLimit - spentToday)
         closedDifference = days.dropLast().reduce(0) { $0 + $1.difference }
     }
@@ -212,6 +237,8 @@ struct Dashboard: View {
             Text(budget.map { money($0.todayLeft) } ?? "Safe to spend")
                 .font(.system(size: 52, weight: .bold, design: .rounded)).minimumScaleFactor(0.5).lineLimit(1)
             if let budget {
+                Text(budget.start.formatted(.dateTime.day().month(.abbreviated)) + " – " + budget.end.formatted(.dateTime.day().month(.abbreviated))).font(.subheadline)
+                if budget.days.isEmpty { Text("Your spending cycle starts on " + budget.start.formatted(date: .abbreviated, time: .omitted)) }
                 spendingBar(spent: budget.today.spent, limit: budget.todayLimit, color: accent)
                 Text(money(budget.today.spent) + " spent of " + money(budget.todayLimit) + " daily limit")
                 if budget.today.spent > budget.todayLimit {
@@ -258,6 +285,7 @@ struct Dashboard: View {
         if let plan = ledger.plan {
             let budget = budgetFor(plan, now: now)
             DisclosureGroup("Day-by-day spending") {
+                if budget.days.isEmpty { Text("Tracking starts " + budget.start.formatted(date: .abbreviated, time: .omitted)) }
                 ForEach(budget.days.reversed()) { day in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(day.date.formatted(.dateTime.day().month(.wide))).font(.headline)
@@ -330,11 +358,13 @@ struct Dashboard: View {
     }
 
     private func categoryTotals(now: Date) -> some View {
-        let entries = ledger.expenses.filter { $0.kind == nil && Calendar.current.isDate($0.date, equalTo: now, toGranularity: .month) }
+        let start = cycleStart(plan: ledger.plan, on: now)
+        let tomorrow = budgetCalendar.date(byAdding: .day, value: 1, to: budgetCalendar.startOfDay(for: now))!
+        let entries = ledger.expenses.filter { $0.kind == nil && $0.date >= start && $0.date < tomorrow }
         let groups = Dictionary(grouping: entries) { $0.category ?? "Other" }
         return VStack(alignment: .leading, spacing: 12) {
             Text("By category").font(.title2.bold())
-            Text("This month").font(.caption).foregroundStyle(.secondary)
+            Text("This cycle").font(.caption).foregroundStyle(.secondary)
             if groups.isEmpty { Text("Log an expense to see where your money goes.").foregroundStyle(.secondary) }
             ForEach(groups.keys.sorted(), id: \.self) { key in
                 metric(key, (groups[key] ?? []).reduce(0) { $0 + $1.amount })
@@ -432,6 +462,7 @@ private struct EntryForm: View {
     @State private var category = "Other"
 
     init(isPlan: Bool, plan: Plan?, submit: @escaping (Plan?, Expense?) -> Void) {
+        _date = State(initialValue: isPlan ? (plan.flatMap { p in p.startDate.flatMap { budgetCalendar.date(from: $0) } ?? budgetCalendar.dateInterval(of: .month, for: .now)?.start } ?? Date()) : Date())
         self.isPlan = isPlan
         self.submit = submit
         _first = State(initialValue: isPlan ? plan.map { String(format: "%.2f", Double($0.income) / 100) } ?? "" : "")
@@ -444,7 +475,8 @@ private struct EntryForm: View {
                 if isPlan {
                     Section("Monthly income (₹)") { TextField("e.g. 10000", text: $first).keyboardType(.decimalPad) }
                     Section("Monthly savings goal (₹)") { TextField("e.g. 2000", text: $second).keyboardType(.decimalPad) }
-                    Text("This plan repeats each calendar month. Your savings goal is set aside before your daily allowance is calculated.").font(.footnote)
+                    DatePicker("Cycle start date", selection: $date, displayedComponents: .date)
+                    Text("Tracking begins on this date and renews monthly on the same day, or the last day of a shorter month.").font(.footnote)
                     if let income = parseMoney(first), let goal = parseMoney(second), goal > income {
                         Text("Your savings goal must fit within your income.").foregroundStyle(.red)
                     }
@@ -460,7 +492,7 @@ private struct EntryForm: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         guard let amount = parseMoney(first), valid else { return }
-                        if isPlan, let savings = parseMoney(second) { submit(Plan(income: amount, savings: savings), nil) }
+                        if isPlan, let savings = parseMoney(second) { submit(Plan(income: amount, savings: savings, startDate: budgetCalendar.dateComponents([.year, .month, .day], from: date)), nil) }
                         else { submit(nil, Expense(title: title.trimmingCharacters(in: .whitespacesAndNewlines), amount: amount, date: date, category: category)) }
                         dismiss()
                     }.disabled(!valid)
