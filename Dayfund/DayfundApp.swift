@@ -21,9 +21,18 @@ struct Expense: Identifiable, Codable {
     var kind: String? = nil
 }
 
+struct MonthlyBill: Codable, Identifiable {
+    var id = UUID()
+    var name = ""
+    var type = "EMI"
+    var amount = 0
+}
+
 struct Ledger: Codable {
     var plan: Plan?
     var expenses: [Expense] = []
+    var monthlyBills: [MonthlyBill]?
+    var reserved: Int { (monthlyBills ?? []).reduce(0) { $0 + $1.amount } }
 }
 
 // Amounts are stored in paise. Round allowances down to whole paise.
@@ -34,13 +43,13 @@ struct Budget {
     var todayLeft: Int
     var daysLeft: Int
 
-    init(plan: Plan, entries: [Expense], now: Date, calendar: Calendar = .current) {
+    init(plan: Plan, entries: [Expense], reserved: Int, now: Date, calendar: Calendar = .current) {
         let month = entries.filter { calendar.isDate($0.date, equalTo: now, toGranularity: .month) }
         let expenses = month.filter { $0.kind == nil }
         monthSpent = expenses.reduce(0) { $0 + $1.amount }
         todaySpent = expenses.filter { calendar.isDate($0.date, inSameDayAs: now) }.reduce(0) { $0 + $1.amount }
         daysLeft = (calendar.range(of: .day, in: .month, for: now)?.count ?? 31) - calendar.component(.day, from: now) + 1
-        available = plan.income - plan.savings - monthSpent
+        available = plan.income - plan.savings - reserved - monthSpent
         todayLeft = max(0, max(0, available + todaySpent) / daysLeft - todaySpent)
     }
 }
@@ -90,6 +99,7 @@ struct Dashboard: View {
     @State private var ledger = Ledger()
     @State private var editor: Editor?
     @State private var pendingDelete: Expense?
+    @State private var billDraft: MonthlyBill?
     @State private var error: String?
     @State private var locked = false
 
@@ -108,6 +118,7 @@ struct Dashboard: View {
                                     pulse(now: timeline.date)
                                 case .plan:
                                     planCard()
+                                    billsCard()
                                 case .activity:
                                     Button("Add expense") { editor = .expense }.buttonStyle(.borderedProminent)
                                     history()
@@ -128,6 +139,17 @@ struct Dashboard: View {
             catch { locked = true; self.error = "Your saved ledger could not be opened. Your data is preserved." }
         }
         .disabled(locked)
+        .sheet(item: $billDraft) { bill in
+            BillForm(bill: bill, existing: (ledger.monthlyBills ?? []).contains { $0.id == bill.id }) { updated in
+                var next = ledger
+                var bills = next.monthlyBills ?? []
+                if let index = bills.firstIndex(where: { $0.id == bill.id }) {
+                    if let updated { bills[index] = updated } else { bills.remove(at: index) }
+                } else if let updated { bills.append(updated) }
+                next.monthlyBills = bills
+                save(next)
+            }
+        }
         .sheet(item: $editor) { kind in
             EntryForm(isPlan: kind == .plan, plan: ledger.plan) { plan, expense in
                 var next = ledger
@@ -154,7 +176,7 @@ struct Dashboard: View {
     }
 
     private func allowance(now: Date) -> some View {
-        let budget = ledger.plan.map { Budget(plan: $0, entries: ledger.expenses, now: now) }
+        let budget = ledger.plan.map { Budget(plan: $0, entries: ledger.expenses, reserved: ledger.reserved, now: now) }
         return VStack(alignment: .leading, spacing: 14) {
             Label("DAILY ALLOWANCE", systemImage: "sun.max").font(.caption.monospaced()).tracking(1.3)
             Text(budget.map { money($0.todayLeft) } ?? "Safe to spend")
@@ -172,9 +194,32 @@ struct Dashboard: View {
             if let plan = ledger.plan {
                 ProgressView(value: Double(plan.savings), total: Double(plan.income))
                 metric("Savings goal", plan.savings)
-                metric("Monthly spending pool", plan.income - plan.savings)
+                metric("Monthly bills", ledger.reserved)
+                let pool = plan.income - plan.savings - ledger.reserved
+                metric(pool < 0 ? "Monthly shortfall" : "Monthly spending pool", abs(pool))
             }
             Button(ledger.plan == nil ? "Set up plan" : "Edit plan") { editor = .plan }.buttonStyle(.borderedProminent)
+        }.panel()
+    }
+
+    private func billsCard() -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Monthly bills").font(.title2.bold())
+            Text("Reserve each bill once per month. Skip the separate expense entry when you pay it.").font(.subheadline).foregroundStyle(.secondary)
+            ForEach(ledger.monthlyBills ?? []) { bill in
+                Button { billDraft = bill } label: {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(bill.name).font(.headline)
+                            Text(bill.type).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(money(bill.amount)).monospacedDigit()
+                        Image(systemName: "chevron.right").font(.caption)
+                    }.padding(.vertical, 5)
+                }.buttonStyle(.plain)
+            }
+            Button("Add monthly bill") { billDraft = MonthlyBill() }.buttonStyle(.bordered)
         }.panel()
     }
 
@@ -241,6 +286,55 @@ struct Dashboard: View {
 
     private func metric(_ label: String, _ amount: Int) -> some View {
         HStack { Text(label); Spacer(); Text(money(amount)).fontWeight(.semibold).monospacedDigit() }
+    }
+}
+
+private struct BillForm: View {
+    let bill: MonthlyBill
+    let existing: Bool
+    let submit: (MonthlyBill?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var type: String
+    @State private var amount: String
+    @State private var confirmRemoval = false
+
+    init(bill: MonthlyBill, existing: Bool, submit: @escaping (MonthlyBill?) -> Void) {
+        self.bill = bill
+        self.existing = existing
+        self.submit = submit
+        _name = State(initialValue: bill.name)
+        _type = State(initialValue: bill.type)
+        _amount = State(initialValue: existing ? String(format: "%.2f", Double(bill.amount) / 100) : "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Bill name") { TextField("e.g. Bike loan", text: $name) }
+                Picker("Type", selection: $type) {
+                    ForEach(["EMI", "Membership", "Other"], id: \.self) { Text($0) }
+                }
+                Section("Monthly amount (₹)") { TextField("0.00", text: $amount).keyboardType(.decimalPad) }
+                if existing {
+                    Button("Remove monthly bill", role: .destructive) { confirmRemoval = true }
+                }
+            }
+            .navigationTitle(existing ? "Edit monthly bill" : "Add monthly bill")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let value = parseMoney(amount), value > 0 else { return }
+                        submit(MonthlyBill(id: bill.id, name: name.trimmingCharacters(in: .whitespacesAndNewlines), type: type, amount: value))
+                        dismiss()
+                    }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (parseMoney(amount) ?? 0) <= 0)
+                }
+            }
+            .confirmationDialog("Remove this bill from your monthly plan?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+                Button("Remove bill", role: .destructive) { submit(nil); dismiss() }
+            }
+        }
     }
 }
 
